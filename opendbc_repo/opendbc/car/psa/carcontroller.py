@@ -189,7 +189,10 @@ class CarController(CarControllerBase):
       # a gas press is an override, ACC stays advertised. A brake press must drop it in the same frame as
       # longActive, the ESP faults on an active ACC with a positive torque request while the car decelerates
       gas_override = CS.out.gasPressed and not CS.out.brakePressed
-      long_enabled = CS.out.cruiseState.enabled and (CC.longActive or gas_override)
+      # engaging with the brake held at a stop: openpilot waits in preEnabled for the release. The stock radar
+      # answers the activation request with the standstill hold within 40 ms; inhibited makes the BSI withdraw it
+      brake_hold = CC.enabled and CS.out.brakePressed and CS.out.standstill
+      long_enabled = CS.out.cruiseState.enabled and (CC.longActive or gas_override or brake_hold)
 
       decel_active = braking and long_enabled
 

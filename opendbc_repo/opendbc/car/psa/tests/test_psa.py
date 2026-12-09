@@ -268,8 +268,9 @@ class PsaEmulationTest(unittest.TestCase):
 
   def step(self, long_active: bool, accel: float, brake_pressed: bool = False, gas_pressed: bool = False, cruise_enabled: bool = True,
            standstill: bool = False, v_ego: float = 0.0, pitch: float = 0.0, lead_visible: bool = False, a_ego: float = 0.0,
-           long_state=LongCtrlState.off, cancel: bool = False):
+           long_state=LongCtrlState.off, cancel: bool = False, enabled: bool = False):
     CC = structs.CarControl()
+    CC.enabled = enabled or long_active
     CC.longActive = long_active
     CC.cruiseControl.cancel = cancel
     CC.actuators.accel = accel
@@ -428,6 +429,36 @@ class TestPsaBrakeOverride(PsaEmulationTest):
     b6, f6 = self.emulated_pair(long_active=True, accel=0.3, v_ego=1.0)
     self.assertEqual(int(b6['MDD_DECEL_CONTROL_REQ']), 0)
     self.assertEqual(int(b6['WHEEL_TORQUE_REQUEST']), 1)
+
+  def test_engaging_with_the_brake_held_at_a_stop_holds(self):
+    # brake held at a stop, ACC activated: openpilot sits in preEnabled (enabled, longActive false) until the
+    # release. The stock radar answers with the hold pattern straight away; inhibited makes the BSI withdraw
+    self.knock_out()
+    # ACC off, brake held at a stop: off and available, as the stock radar reports it. Inhibited here and the
+    # BSI never raises the activation request at all
+    msg = self.emulated(long_active=False, accel=0.0, brake_pressed=True, standstill=True, cruise_enabled=False)
+    self.assertEqual(int(msg['ACC_STATUS']), 3, "inhibited ACC while held at a stop, the stalk cannot engage")
+    msg = self.emulated(long_active=False, accel=0.0, brake_pressed=True, v_ego=5.0, cruise_enabled=False)
+    self.assertEqual(int(msg['ACC_STATUS']), 2, "braking while rolling must stay inhibited")
+
+    msg = self.emulated(long_active=False, enabled=True, accel=0.0, brake_pressed=True, standstill=True)
+    self.assertEqual(int(msg['ACC_STATUS']), 4, "did not answer the activation request")
+    self.assertEqual(int(msg['MDD_DECEL_CONTROL_REQ']), 1)
+    self.assertAlmostEqual(msg['MDD_DESIRED_DECELERATION'], -10.65, places=1)
+    self.assertEqual(int(msg['WHEEL_TORQUE_REQUEST']), 0)
+
+    # brake released: openpilot engages and the hold carries on until the planner asks to move
+    msg = self.emulated(long_active=True, accel=0.0, standstill=True)
+    self.assertAlmostEqual(msg['MDD_DESIRED_DECELERATION'], -10.65, places=1)
+    b6, f6 = self.emulated_pair(long_active=True, accel=0.3, standstill=True)
+    self.assertEqual(int(f6['DRIVE_AWAY_REQUEST']), 1)
+
+  def test_brake_held_without_openpilot_engaged_stays_inhibited(self):
+    # openpilot refused or dropped the engagement: no hold, the BSI must withdraw its request
+    self.knock_out()
+    msg = self.emulated(long_active=False, accel=0.0, brake_pressed=True, standstill=True, cancel=True)
+    self.assertEqual(int(msg['ACC_STATUS']), 2)
+    self.assertEqual(int(msg['MDD_DECEL_CONTROL_REQ']), 0)
 
   def test_gas_press_ends_the_standstill_hold(self):
     # the driver pulling away by pedal is an override: keeping the hold up against it left

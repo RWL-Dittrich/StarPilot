@@ -53,7 +53,9 @@ def create_HS2_DYN1_MDD_ETAT_2B6(packer, frame: int, accel: float, decel_active:
   # an active request for more than 0.06 s, it reports inhibited (2) and the BSI withdraws the request
   torque_mode = enabled and not decel_active and not standstill_hold
   decel_req = decel_active or standstill_hold or launching
-  off_status = 2 if brakePressed or cancel else 3
+  # A brake press at a stop is not inhibited: the stock radar reports off (3) there, and the BSI only raises
+  # the activation request against 3, which is how ACC engages with the brake held
+  off_status = 2 if (brakePressed and not standstill) or cancel else 3
   values = {
     'MDD_DESIRED_DECELERATION': -10.65 if standstill_hold else 2.0 if launching else accel if decel_active else 2.05,  # m/s², 2.05 is idle
     'POTENTIAL_WHEEL_TORQUE_REQUEST': 2 if decel_active and not standstill_hold else (1 if enabled else 0),
