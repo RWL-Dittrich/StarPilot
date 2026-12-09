@@ -1,3 +1,4 @@
+import math
 import unittest
 
 import numpy as np
@@ -619,7 +620,7 @@ class TestPsaLateralEngage(unittest.TestCase):
     return self.lka(angle)['TORQUE_FACTOR'] > 0
 
   def test_torque_factor_winds_down_after_disengage(self):
-    for _ in range(100):
+    for _ in range(250):  # full assist takes ~2 s from engage
       self.lka(0.0, eps_state=3)
     # the wheel has moved on by the time lateral drops: the command follows it, the assist ramps out
     frames = [self.lka(7.0, eps_state=3, lat_active=False) | {} for _ in range(60)]
@@ -631,16 +632,35 @@ class TestPsaLateralEngage(unittest.TestCase):
 
   def test_torque_factor_yields_to_the_driver(self):
     lo, hi = P.TORQUE_FACTOR_DRIVER_BP
-    hands_off = [0] + [self.lka(0.0)['TORQUE_FACTOR'] for _ in range(100)]
+    hands_off = [0] + [self.lka(0.0)['TORQUE_FACTOR'] for _ in range(250)]
     pushing = [self.lka(0.0, driver_torque=-hi)['TORQUE_FACTOR'] for _ in range(100)]
-    halfway = [self.lka(0.0, driver_torque=(lo + hi) / 2)['TORQUE_FACTOR'] for _ in range(100)]
+    halfway = [self.lka(0.0, driver_torque=(lo + hi) / 2)['TORQUE_FACTOR'] for _ in range(150)]
     self.assertEqual(hands_off[-1], P.TORQUE_FACTOR_MAX)
     self.assertEqual(pushing[-1], P.TORQUE_FACTOR_MIN)
-    self.assertEqual(halfway[-1], (P.TORQUE_FACTOR_MAX + P.TORQUE_FACTOR_MIN) // 2)
+    self.assertEqual(halfway[-1], math.ceil((P.TORQUE_FACTOR_MAX + P.TORQUE_FACTOR_MIN) / 2))
     self.assertGreater(P.TORQUE_FACTOR_MIN, 0, "safety reads a zero factor as inactive")
     steps = np.diff(hands_off + pushing + halfway)
-    self.assertLessEqual(max(steps), P.TORQUE_FACTOR_STEP_UP, "assist rose faster than the ramp")
+    self.assertLessEqual(max(steps), math.ceil(P.TORQUE_FACTOR_STEP_UP), "assist rose faster than the ramp")
     self.assertGreaterEqual(min(steps), -P.TORQUE_FACTOR_STEP_DOWN, "assist fell faster than the ramp")
+
+  def settle(self, frames=100, **kwargs):
+    return [int(self.lka(**kwargs)['TORQUE_FACTOR']) for _ in range(frames)]
+
+  def test_torque_factor_does_not_pump_with_a_wavering_override(self):
+    # the wheel yields under an override, the driver's torque dips, then rises again as the EPS returns.
+    # Following that torque frame by frame swung the assist up and down; it has to stay down until released
+    lo, hi = P.TORQUE_FACTOR_DRIVER_BP
+    self.settle(angle=0.0)
+    self.settle(angle=0.0, driver_torque=-hi)
+    wavering = [f for i in range(10) for f in self.settle(frames=15, angle=0.0, driver_torque=-hi if i % 2 else -lo / 2)]
+    self.assertLessEqual(max(wavering) - min(wavering), 10, "assist swung with a wavering override")
+
+  def test_torque_factor_returns_after_release(self):
+    self.settle(angle=0.0)
+    self.settle(angle=0.0, driver_torque=-P.TORQUE_FACTOR_DRIVER_BP[1])
+    released = self.settle(frames=int(2.0 / DT_CTRL), angle=0.0)
+    self.assertEqual(released[-1], P.TORQUE_FACTOR_MAX, "assist never came back after the driver let go")
+    self.assertLessEqual(released[int(0.5 / DT_CTRL)], 40, "assist snapped back instead of returning gradually")
 
   def test_eps_activation_steps_are_held(self):
     # the EPS stays unauthorized: READY -> AUTHORIZED -> ACTIVE -> READY, each held for STATUS_STEP frames

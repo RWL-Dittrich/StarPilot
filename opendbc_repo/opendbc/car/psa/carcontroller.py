@@ -47,7 +47,7 @@ class CarController(CarControllerBase):
 
     # lateral
     self.apply_angle_last = 0
-    self.torque_factor = 0
+    self.torque_factor = 0.0  # percent, fractional so it can come back slower than 1 per frame
     self.lat_active_last = False
     self.engage_frame = 0
     self.status = 2
@@ -112,7 +112,7 @@ class CarController(CarControllerBase):
 
     # less EPS assist the harder the driver pushes on the wheel, wound down to zero when lateral goes inactive
     if lat_active:
-      target = int(np.interp(abs(CS.out.steeringTorque), P.TORQUE_FACTOR_DRIVER_BP, [P.TORQUE_FACTOR_MAX, P.TORQUE_FACTOR_MIN]))
+      target = float(np.interp(abs(CS.out.steeringTorque), P.TORQUE_FACTOR_DRIVER_BP, [P.TORQUE_FACTOR_MAX, P.TORQUE_FACTOR_MIN]))
       self.torque_factor = min(max(target, self.torque_factor - P.TORQUE_FACTOR_STEP_DOWN), self.torque_factor + P.TORQUE_FACTOR_STEP_UP)
     else:
       self.torque_factor = max(self.torque_factor - P.TORQUE_FACTOR_STEP_DOWN, 0)
@@ -255,7 +255,8 @@ class CarController(CarControllerBase):
         counter = (msg['COUNTER'] + 1) % 16
         can_sends.append(create_resume_acc(self.packer, counter, status, msg))
 
-    can_sends.append(create_lka_steering(self.packer, self.torque_factor, apply_angle, self.status, CS.lka_drive_mode))
+    # rounded up: the frame only says 0, which safety reads as inactive, once the assist really is off
+    can_sends.append(create_lka_steering(self.packer, math.ceil(self.torque_factor), apply_angle, self.status, CS.lka_drive_mode))
     self.apply_angle_last = apply_angle
 
     new_actuators = actuators.as_builder()
