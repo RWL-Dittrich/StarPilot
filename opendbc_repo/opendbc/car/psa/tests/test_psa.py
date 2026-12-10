@@ -1,3 +1,4 @@
+import math
 import unittest
 
 import numpy as np
@@ -268,8 +269,9 @@ class PsaEmulationTest(unittest.TestCase):
 
   def step(self, long_active: bool, accel: float, brake_pressed: bool = False, gas_pressed: bool = False, cruise_enabled: bool = True,
            standstill: bool = False, v_ego: float = 0.0, pitch: float = 0.0, lead_visible: bool = False, a_ego: float = 0.0,
-           long_state=LongCtrlState.off, cancel: bool = False):
+           long_state=LongCtrlState.off, cancel: bool = False, enabled: bool = False):
     CC = structs.CarControl()
+    CC.enabled = enabled or long_active
     CC.longActive = long_active
     CC.cruiseControl.cancel = cancel
     CC.actuators.accel = accel
@@ -428,6 +430,36 @@ class TestPsaBrakeOverride(PsaEmulationTest):
     b6, f6 = self.emulated_pair(long_active=True, accel=0.3, v_ego=1.0)
     self.assertEqual(int(b6['MDD_DECEL_CONTROL_REQ']), 0)
     self.assertEqual(int(b6['WHEEL_TORQUE_REQUEST']), 1)
+
+  def test_engaging_with_the_brake_held_at_a_stop_holds(self):
+    # brake held at a stop, ACC activated: openpilot sits in preEnabled (enabled, longActive false) until the
+    # release. The stock radar answers with the hold pattern straight away; inhibited makes the BSI withdraw
+    self.knock_out()
+    # ACC off, brake held at a stop: off and available, as the stock radar reports it. Inhibited here and the
+    # BSI never raises the activation request at all
+    msg = self.emulated(long_active=False, accel=0.0, brake_pressed=True, standstill=True, cruise_enabled=False)
+    self.assertEqual(int(msg['ACC_STATUS']), 3, "inhibited ACC while held at a stop, the stalk cannot engage")
+    msg = self.emulated(long_active=False, accel=0.0, brake_pressed=True, v_ego=5.0, cruise_enabled=False)
+    self.assertEqual(int(msg['ACC_STATUS']), 2, "braking while rolling must stay inhibited")
+
+    msg = self.emulated(long_active=False, enabled=True, accel=0.0, brake_pressed=True, standstill=True)
+    self.assertEqual(int(msg['ACC_STATUS']), 4, "did not answer the activation request")
+    self.assertEqual(int(msg['MDD_DECEL_CONTROL_REQ']), 1)
+    self.assertAlmostEqual(msg['MDD_DESIRED_DECELERATION'], -10.65, places=1)
+    self.assertEqual(int(msg['WHEEL_TORQUE_REQUEST']), 0)
+
+    # brake released: openpilot engages and the hold carries on until the planner asks to move
+    msg = self.emulated(long_active=True, accel=0.0, standstill=True)
+    self.assertAlmostEqual(msg['MDD_DESIRED_DECELERATION'], -10.65, places=1)
+    b6, f6 = self.emulated_pair(long_active=True, accel=0.3, standstill=True)
+    self.assertEqual(int(f6['DRIVE_AWAY_REQUEST']), 1)
+
+  def test_brake_held_without_openpilot_engaged_stays_inhibited(self):
+    # openpilot refused or dropped the engagement: no hold, the BSI must withdraw its request
+    self.knock_out()
+    msg = self.emulated(long_active=False, accel=0.0, brake_pressed=True, standstill=True, cancel=True)
+    self.assertEqual(int(msg['ACC_STATUS']), 2)
+    self.assertEqual(int(msg['MDD_DECEL_CONTROL_REQ']), 0)
 
   def test_gas_press_ends_the_standstill_hold(self):
     # the driver pulling away by pedal is an override: keeping the hold up against it left
@@ -588,7 +620,7 @@ class TestPsaLateralEngage(unittest.TestCase):
     return self.lka(angle)['TORQUE_FACTOR'] > 0
 
   def test_torque_factor_winds_down_after_disengage(self):
-    for _ in range(100):
+    for _ in range(250):  # full assist takes ~2 s from engage
       self.lka(0.0, eps_state=3)
     # the wheel has moved on by the time lateral drops: the command follows it, the assist ramps out
     frames = [self.lka(7.0, eps_state=3, lat_active=False) | {} for _ in range(60)]
@@ -600,16 +632,35 @@ class TestPsaLateralEngage(unittest.TestCase):
 
   def test_torque_factor_yields_to_the_driver(self):
     lo, hi = P.TORQUE_FACTOR_DRIVER_BP
-    hands_off = [0] + [self.lka(0.0)['TORQUE_FACTOR'] for _ in range(100)]
+    hands_off = [0] + [self.lka(0.0)['TORQUE_FACTOR'] for _ in range(250)]
     pushing = [self.lka(0.0, driver_torque=-hi)['TORQUE_FACTOR'] for _ in range(100)]
-    halfway = [self.lka(0.0, driver_torque=(lo + hi) / 2)['TORQUE_FACTOR'] for _ in range(100)]
+    halfway = [self.lka(0.0, driver_torque=(lo + hi) / 2)['TORQUE_FACTOR'] for _ in range(150)]
     self.assertEqual(hands_off[-1], P.TORQUE_FACTOR_MAX)
     self.assertEqual(pushing[-1], P.TORQUE_FACTOR_MIN)
-    self.assertEqual(halfway[-1], (P.TORQUE_FACTOR_MAX + P.TORQUE_FACTOR_MIN) // 2)
+    self.assertEqual(halfway[-1], math.ceil((P.TORQUE_FACTOR_MAX + P.TORQUE_FACTOR_MIN) / 2))
     self.assertGreater(P.TORQUE_FACTOR_MIN, 0, "safety reads a zero factor as inactive")
     steps = np.diff(hands_off + pushing + halfway)
-    self.assertLessEqual(max(steps), P.TORQUE_FACTOR_STEP_UP, "assist rose faster than the ramp")
+    self.assertLessEqual(max(steps), math.ceil(P.TORQUE_FACTOR_STEP_UP), "assist rose faster than the ramp")
     self.assertGreaterEqual(min(steps), -P.TORQUE_FACTOR_STEP_DOWN, "assist fell faster than the ramp")
+
+  def settle(self, frames=100, **kwargs):
+    return [int(self.lka(**kwargs)['TORQUE_FACTOR']) for _ in range(frames)]
+
+  def test_torque_factor_does_not_pump_with_a_wavering_override(self):
+    # the wheel yields under an override, the driver's torque dips, then rises again as the EPS returns.
+    # Following that torque frame by frame swung the assist up and down; it has to stay down until released
+    lo, hi = P.TORQUE_FACTOR_DRIVER_BP
+    self.settle(angle=0.0)
+    self.settle(angle=0.0, driver_torque=-hi)
+    wavering = [f for i in range(10) for f in self.settle(frames=15, angle=0.0, driver_torque=-hi if i % 2 else -lo / 2)]
+    self.assertLessEqual(max(wavering) - min(wavering), 10, "assist swung with a wavering override")
+
+  def test_torque_factor_returns_after_release(self):
+    self.settle(angle=0.0)
+    self.settle(angle=0.0, driver_torque=-P.TORQUE_FACTOR_DRIVER_BP[1])
+    released = self.settle(frames=int(2.0 / DT_CTRL), angle=0.0)
+    self.assertEqual(released[-1], P.TORQUE_FACTOR_MAX, "assist never came back after the driver let go")
+    self.assertLessEqual(released[int(0.5 / DT_CTRL)], 40, "assist snapped back instead of returning gradually")
 
   def test_eps_activation_steps_are_held(self):
     # the EPS stays unauthorized: READY -> AUTHORIZED -> ACTIVE -> READY, each held for STATUS_STEP frames

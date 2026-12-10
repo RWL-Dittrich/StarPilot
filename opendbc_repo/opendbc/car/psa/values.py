@@ -54,7 +54,10 @@ class CarControllerParams:
   TORQUE_FACTOR_MIN = 5  # never 0 while steering, safety reads 0 as inactive
   TORQUE_FACTOR_DRIVER_BP = [0.5, 1.5]  # Nm of driver torque, max to min
   TORQUE_FACTOR_STEP_DOWN = 10  # per frame
-  TORQUE_FACTOR_STEP_UP = 2  # per frame
+  # Back up much slower than down, as Hyundai's angle torque gain does (0.004 up against 0.014 down per frame):
+  # at 2 per frame the assist pumped under an override, the wheel yields, the driver's torque dips, the assist
+  # returned within 0.2 s and the EPS pushed back. Floor to full now takes 1.9 s
+  TORQUE_FACTOR_STEP_UP = 0.5  # per frame
 
   # safety rejects decel requests outside this, see PSA_LONG_LIMITS in psa.h
   ACCEL_MIN = -3.5  # m/s^2

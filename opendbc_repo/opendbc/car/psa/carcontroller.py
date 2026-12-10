@@ -28,7 +28,9 @@ LAUNCH_COMPLETE_SPEED = 0.5  # m/s, decel request released above this
 
 # wheel torque request for the pitch compensated accel, drag and the launch are left to the long integrator
 ACCEL_LOOKUP = [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0]         # m/s²
-TORQUE_LOOKUP = [-400, -140, 82, 375, 615, 865, 1100, 1600]       # N.m, 208 and Corsa F
+# Petrol: 80 N.m below the first fit. A petrol 208 in city driving delivered 0.13-0.15 m/s² more than asked in
+# torque mode, alike in every command bin, speed band and pitch bin, with the long integrator holding -0.12..-0.15
+TORQUE_LOOKUP = [-400, -220, 2, 295, 535, 785, 1020, 1520]        # N.m, 208 and Corsa F
 TORQUE_LOOKUP_EV = [-400, -130, 170, 350, 645, 862, 1100, 1534]   # N.m, e-208
 
 
@@ -47,7 +49,7 @@ class CarController(CarControllerBase):
 
     # lateral
     self.apply_angle_last = 0
-    self.torque_factor = 0
+    self.torque_factor = 0.0  # percent, fractional so it can come back slower than 1 per frame
     self.lat_active_last = False
     self.engage_frame = 0
     self.status = 2
@@ -112,7 +114,7 @@ class CarController(CarControllerBase):
 
     # less EPS assist the harder the driver pushes on the wheel, wound down to zero when lateral goes inactive
     if lat_active:
-      target = int(np.interp(abs(CS.out.steeringTorque), P.TORQUE_FACTOR_DRIVER_BP, [P.TORQUE_FACTOR_MAX, P.TORQUE_FACTOR_MIN]))
+      target = float(np.interp(abs(CS.out.steeringTorque), P.TORQUE_FACTOR_DRIVER_BP, [P.TORQUE_FACTOR_MAX, P.TORQUE_FACTOR_MIN]))
       self.torque_factor = min(max(target, self.torque_factor - P.TORQUE_FACTOR_STEP_DOWN), self.torque_factor + P.TORQUE_FACTOR_STEP_UP)
     else:
       self.torque_factor = max(self.torque_factor - P.TORQUE_FACTOR_STEP_DOWN, 0)
@@ -189,7 +191,10 @@ class CarController(CarControllerBase):
       # a gas press is an override, ACC stays advertised. A brake press must drop it in the same frame as
       # longActive, the ESP faults on an active ACC with a positive torque request while the car decelerates
       gas_override = CS.out.gasPressed and not CS.out.brakePressed
-      long_enabled = CS.out.cruiseState.enabled and (CC.longActive or gas_override)
+      # engaging with the brake held at a stop: openpilot waits in preEnabled for the release. The stock radar
+      # answers the activation request with the standstill hold within 40 ms; inhibited makes the BSI withdraw it
+      brake_hold = CC.enabled and CS.out.brakePressed and CS.out.standstill
+      long_enabled = CS.out.cruiseState.enabled and (CC.longActive or gas_override or brake_hold)
 
       decel_active = braking and long_enabled
 
@@ -252,7 +257,8 @@ class CarController(CarControllerBase):
         counter = (msg['COUNTER'] + 1) % 16
         can_sends.append(create_resume_acc(self.packer, counter, status, msg))
 
-    can_sends.append(create_lka_steering(self.packer, self.torque_factor, apply_angle, self.status, CS.lka_drive_mode))
+    # rounded up: the frame only says 0, which safety reads as inactive, once the assist really is off
+    can_sends.append(create_lka_steering(self.packer, math.ceil(self.torque_factor), apply_angle, self.status, CS.lka_drive_mode))
     self.apply_angle_last = apply_angle
 
     new_actuators = actuators.as_builder()
