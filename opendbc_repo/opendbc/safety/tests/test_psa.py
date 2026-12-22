@@ -138,6 +138,15 @@ class TestPsaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest):
     msg[0].data[6] = 0xAB
     self.assertTrue(self._rx(msg))
 
+  def test_invalid_speed(self):
+    # only 0xFFFF means invalid, either byte alone at 0xFF is a speed
+    for raw in (0, 0x00FF, 0xFF00, 0xFFFE):
+      self.assertTrue(self._rx(self._speed_msg(raw * 0.01 / 3.6)), hex(raw))
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._rx(self._speed_msg(0xFFFF * 0.01 / 3.6)))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self._rx(self._speed_msg(0)), "did not recover from an invalid speed")
+
   def test_angle_cmd_when_enabled(self):
     # We properly test lateral acceleration and jerk below
     pass

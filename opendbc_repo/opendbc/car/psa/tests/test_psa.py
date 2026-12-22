@@ -602,15 +602,17 @@ class TestPsaLateralEngage(unittest.TestCase):
     self.parser = CANParser('psa_aee2010_r3', [('LANE_KEEP_ASSIST', 0)], 0)
     self.now_nanos = 0
 
-  def lka(self, angle, eps_state=0, driver_torque=0.0, lat_active=True):
+  def lka(self, angle, eps_state=0, driver_torque=0.0, lat_active=True, wheel=None, pressed=False, v_ego=25.0):
     CC = structs.CarControl()
     CC.latActive = lat_active
     CC.actuators.steeringAngleDeg = angle
     self.CI.update([])
-    self.CI.CS.out.vEgoRaw = 25.0
-    self.CI.CS.out.steeringAngleDeg = angle
+    self.CI.CS.out.vEgoRaw = v_ego
+    self.CI.CS.out.steeringAngleDeg = angle if wheel is None else wheel
     self.CI.CS.out.steeringTorque = driver_torque
+    self.CI.CS.out.steeringPressed = pressed
     self.CI.CS.eps_state = eps_state
+    self.CI.CS.eps_active = eps_state == 3
     _, can_sends = self.CI.apply(CC.as_reader(), self.now_nanos)
     self.now_nanos += int(DT_CTRL * 1e9)
     self.parser.update([[self.now_nanos, [m for m in can_sends if m[0] == 0x3F2]]])
@@ -677,8 +679,32 @@ class TestPsaLateralEngage(unittest.TestCase):
   def test_no_takeover_of_a_curve_beyond_the_lateral_accel_limit(self):
     # at 25 m/s 3 m/s^2 of lateral accel is ~16 deg at the wheel
     self.assertFalse(self.lka_active(60.0), "took over a wheel steered beyond what the limiter can hold")
+    self.assertFalse(self.lka_active(5.0), "took over from a last command beyond the limit")
     self.assertTrue(self.lka_active(5.0))
     self.assertTrue(self.lka_active(60.0), "dropped out of a curve it was already steering")
+
+  def test_command_follows_the_wheel_while_the_eps_is_overridden(self):
+    for v_ego in (3.0, 10.0):
+      for _ in range(250):
+        self.lka(0.0, eps_state=3, v_ego=v_ego)
+      # the driver takes the wheel away from the command and the EPS drops out
+      for wheel in range(0, 60, 3):
+        frame = self.lka(0.0, wheel=wheel, pressed=True, v_ego=v_ego)
+        self.assertAlmostEqual(frame['SET_ANGLE'], wheel, delta=0.05)
+      self.assertEqual((frame['TORQUE_FACTOR'], frame['STATUS']), (0, 2))
+      # hands off: re-activation is requested on the wheel angle, and the command only leaves it with the EPS active
+      wheel = 20.0
+      self.lka(0.0, wheel=wheel, pressed=True, v_ego=v_ego)
+      waiting = [self.lka(0.0, wheel=wheel, v_ego=v_ego) | {} for _ in range(100)]
+      self.assertTrue(all(abs(f['SET_ANGLE'] - wheel) < 0.05 for f in waiting))
+      self.assertGreater(waiting[-1]['TORQUE_FACTOR'], 0)
+      angles = [wheel] + [self.lka(0.0, eps_state=3, wheel=wheel, v_ego=v_ego)['SET_ANGLE'] for _ in range(200)]
+      self.assertLess(max(abs(np.diff(angles))), 0.5, "command jumped when the EPS came back")
+      self.assertAlmostEqual(angles[-1], 0.0, delta=0.1)
+
+  def test_pressing_the_wheel_with_the_eps_active_keeps_steering(self):
+    self.settle(angle=0.0, eps_state=3)
+    self.assertGreater(self.settle(angle=0.0, eps_state=3, pressed=True)[-1], 0)
 
 
 class TestPsaCancelAcc(unittest.TestCase):

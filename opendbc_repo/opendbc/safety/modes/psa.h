@@ -27,7 +27,7 @@
 // the 508 has the EPS on the camera bus
 #define PSA_RX_CHECKS(eps_bus)                                                                                                                                         \
   {.msg = {{PSA_HS2_DAT_MDD_CMD_452, PSA_ADAS_BUS, 6, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* cruise state */                       \
-  {.msg = {{PSA_HS2_DYN_ABR_38D, PSA_MAIN_BUS, 8, 25U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* speed */                                  \
+  {.msg = {{PSA_HS2_DYN_ABR_38D, PSA_MAIN_BUS, 8, 25U, .max_counter = 15U}, { 0 }, { 0 }}},  /* speed */                                                                \
   {.msg = {{PSA_HS2_DYN_UCF_MDD_32D, PSA_ADAS_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* standstill, brake */                  \
   {.msg = {{PSA_STEERING_ALT, (eps_bus), 7, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* steering angle */ \
   {.msg = {{PSA_STEERING, PSA_MAIN_BUS, 7, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* driver torque */   \
@@ -82,6 +82,11 @@ static uint32_t psa_compute_checksum(const CANPacket_t *msg) {
   } else {
   }
   return chk;
+}
+
+static bool psa_get_quality_flag_valid(const CANPacket_t *msg) {
+  // only PSA_HS2_DYN_ABR_38D has the quality flag check enabled
+  return (msg->data[0] != 0xFFU) || (msg->data[1] != 0xFFU);  // VITESSE_VEHICULE_ROUES, 0xFFFF is invalid
 }
 
 static void psa_rx_hook(const CANPacket_t *msg) {
@@ -247,6 +252,7 @@ const safety_hooks psa_hooks = {
   .get_counter = psa_get_counter,
   .get_checksum = psa_get_checksum,
   .compute_checksum = psa_compute_checksum,
+  .get_quality_flag_valid = psa_get_quality_flag_valid,
 };
 
 #endif  // SAFETY_MODES_PSA_H

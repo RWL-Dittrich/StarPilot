@@ -22,7 +22,7 @@ RADAR_DISABLE_FRAME = 100  # 1.0 s
 # bounds the radar release when the real 0x2B6 never comes back
 RADAR_ENABLE_TIMEOUT_FRAMES = 200  # 2.0 s
 
-ENGAGE_FRAMES = 100  # 1.0 s blend from the wheel angle to the command when lateral engages
+ENGAGE_FRAMES = 100  # 1.0 s blend from the wheel angle to the command when the EPS becomes active
 DRIVE_AWAY_FRAMES = 4  # 40 ms DRIVE_AWAY_REQUEST pulse, as the stock radar sends
 LAUNCH_COMPLETE_SPEED = 0.5  # m/s, decel request released above this
 
@@ -92,19 +92,22 @@ class CarController(CarControllerBase):
 
     # don't take over a wheel that is beyond the lateral accel limit, safety blocks the unwind
     max_angle = get_max_angle_vm(max(CS.out.vEgoRaw, 1), self.VM, P)
-    lat_active = CC.latActive and (self.lat_active_last or abs(CS.out.steeringAngleDeg) < max_angle)
+    within_limits = self.lat_active_last or max(abs(self.apply_angle_last), abs(CS.out.steeringAngleDeg)) < max_angle
+    # the EPS lets go on driver override: follow the wheel without assist until the driver releases it
+    lat_active = CC.latActive and not (CS.out.steeringPressed and not CS.eps_active) and within_limits
 
-    # blend from the wheel angle to the command on engage
-    if lat_active and not self.lat_active_last:
+    # stay on the wheel angle until the EPS is active, then blend to the command
+    if not lat_active or not CS.eps_active:
       self.engage_frame = 0
-    if lat_active and self.engage_frame < ENGAGE_FRAMES:
+      apply_angle = CS.out.steeringAngleDeg
+    elif self.engage_frame < ENGAGE_FRAMES:
       self.engage_frame += 1
       blend = self.engage_frame / ENGAGE_FRAMES
       apply_angle = blend * apply_angle + (1 - blend) * CS.out.steeringAngleDeg
     self.lat_active_last = lat_active
 
     # low-pass filter the command at low speed to suppress jitter
-    if lat_active and CS.out.vEgoRaw < 5.0:
+    if lat_active and CS.eps_active and CS.out.vEgoRaw < 5.0:
       tau = np.interp(CS.out.vEgoRaw, [0.5, 5.0], [0.3, 0.1])
       alpha = 1 - math.exp(-DT_CTRL / tau)
       apply_angle = alpha * apply_angle + (1 - alpha) * self.apply_angle_last
