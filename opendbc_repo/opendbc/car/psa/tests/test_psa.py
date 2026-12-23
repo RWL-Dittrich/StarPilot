@@ -539,6 +539,7 @@ class TestPsaBrakeHysteresis(PsaEmulationTest):
     return int(self.settled(long_active=True, accel=accel, v_ego=15.0)['MDD_DECEL_CONTROL_REQ']) == 1
 
   ON, OFF = P.BRAKE_ON_ACCEL, P.BRAKE_OFF_ACCEL
+  LOW_SPEED_OFF = P.BRAKE_OFF_ACCEL
 
   def test_brakes_engage_below_the_on_threshold_and_hold_until_the_off_threshold(self):
     between = (self.ON + self.OFF) / 2
@@ -553,7 +554,7 @@ class TestPsaBrakeHysteresis(PsaEmulationTest):
   def test_brakes_hold_below_creep_speed_while_the_planner_asks_to_slow(self):
     # a gentle uphill: pitch compensation lifts a soft decel request above the off threshold
     pitch = 0.02
-    kw = dict(long_active=True, accel=self.OFF - 0.1, pitch=pitch)
+    kw = dict(long_active=True, accel=self.LOW_SPEED_OFF - 0.1, pitch=pitch)
     self.knock_out()
     self.settled(long_active=True, accel=-1.0, v_ego=1.0, pitch=pitch)
     self.assertEqual(int(self.settled(v_ego=0.4, **kw)['MDD_DECEL_CONTROL_REQ']), int(self.CREEP_HOLD))
@@ -566,8 +567,52 @@ class TestPsaBrakeHysteresis(PsaEmulationTest):
 
 class TestPsaEvBrakeHysteresis(TestPsaBrakeHysteresis):
   EV = True
-  ON, OFF = P.EV_BRAKE_ON_ACCEL, P.EV_BRAKE_OFF_ACCEL
+  ON, OFF = P.EV_BRAKE_ON_ACCEL_V[-1], P.EV_BRAKE_OFF_ACCEL_V[-1]
+  LOW_SPEED_OFF = P.EV_BRAKE_OFF_ACCEL_V[0]
   CREEP_HOLD = False
+
+
+class TestPsaDescent(PsaEmulationTest):
+  """Holding speed downhill: an EV stays on regen, a petrol car needs the brakes."""
+
+  def braking(self, accel, grade, v_ego=20.0):
+    return int(self.settled(long_active=True, accel=accel, v_ego=v_ego, pitch=-float(np.arctan(grade)))['MDD_DECEL_CONTROL_REQ']) == 1
+
+  def test_holding_speed(self):
+    self.knock_out()
+    self.assertTrue(self.braking(0.0, 0.05))
+
+
+class TestPsaEvDescent(TestPsaDescent):
+  EV = True
+
+  def test_holding_speed(self):
+    self.knock_out()
+    msg = self.settled(long_active=True, accel=0.0, v_ego=20.0, pitch=-float(np.arctan(0.05)))
+    self.assertEqual(int(msg['MDD_DECEL_CONTROL_REQ']), 0, "braked while asked to hold speed")
+    self.assertLess(msg['GMP_WHEEL_TORQUE'], 0)
+
+  def test_brakes_let_go_once_the_planner_stops_slowing(self):
+    self.knock_out()
+    self.assertTrue(self.braking(-1.0, 0.035))
+    self.assertFalse(self.braking(-0.05, 0.035), "stayed on the brakes for the slope alone")
+
+  def test_brakes_still_take_a_real_decel_request(self):
+    for grade in (0.0, 0.02, 0.05, 0.1):
+      self.setUp()
+      self.knock_out()
+      self.assertFalse(self.braking(0.6, 0.0))
+      self.assertTrue(self.braking(P.EV_BRAKE_ON_ACCEL_V[-1] - 0.05, grade), f"no brakes at {grade}")
+
+  def test_brakes_take_a_descent_steeper_than_the_regen(self):
+    self.knock_out()
+    self.assertTrue(self.braking(0.0, 0.08))
+
+  def test_brakes_take_over_sooner_at_low_speed(self):
+    accel = (P.EV_BRAKE_ON_ACCEL_V[0] + P.EV_BRAKE_ON_ACCEL_V[-1]) / 2
+    self.knock_out()
+    self.assertFalse(self.braking(accel, 0.0, v_ego=P.EV_BRAKE_SPEED_BP[-1]))
+    self.assertTrue(self.braking(accel, 0.0, v_ego=P.EV_BRAKE_SPEED_BP[0]))
 
 
 class TestPsaEv(PsaEmulationTest):
@@ -589,7 +634,7 @@ class TestPsaEv(PsaEmulationTest):
 
   def test_no_regen_request_right_after_engaging(self):
     self.knock_out()
-    accel = P.EV_BRAKE_ON_ACCEL + 0.1  # negative torque, still short of the friction brakes
+    accel = P.EV_BRAKE_ON_ACCEL_V[-1] + 0.1  # negative torque, still short of the friction brakes
     self.assertGreaterEqual(self.emulated(long_active=True, accel=accel, v_ego=15.0)['GMP_WHEEL_TORQUE'], P.EV_LIFT_OFF_TORQUE_MIN)
     for _ in range(P.EV_LIFT_OFF_FRAMES + 100):
       self.step(long_active=True, accel=accel, v_ego=15.0)

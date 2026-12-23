@@ -140,8 +140,10 @@ class CarController(CarControllerBase):
     accel_cmd = accel + accel_slope
 
     # hysteresis between the torque request and the friction brakes
-    brake_on, brake_off = (P.EV_BRAKE_ON_ACCEL, P.EV_BRAKE_OFF_ACCEL) if self.ev else (P.BRAKE_ON_ACCEL, P.BRAKE_OFF_ACCEL)
-    brake_accel = brake_off if self.braking else brake_on
+    if self.ev:
+      brake_accel = np.interp(CS.out.vEgo, P.EV_BRAKE_SPEED_BP, P.EV_BRAKE_OFF_ACCEL_V if self.braking else P.EV_BRAKE_ON_ACCEL_V)
+    else:
+      brake_accel = P.BRAKE_OFF_ACCEL if self.braking else P.BRAKE_ON_ACCEL
 
     torque_nm = np.interp(accel_cmd, ACCEL_LOOKUP, TORQUE_LOOKUP_EV if self.ev else TORQUE_LOOKUP)
     torque = float(max(P.TORQUE_MIN, min(torque_nm, P.TORQUE_MAX)))

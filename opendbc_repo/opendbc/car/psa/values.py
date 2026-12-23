@@ -68,9 +68,12 @@ class CarControllerParams:
   BRAKE_OFF_ACCEL = -0.1  # m/s^2
   # a petrol car idles along at ~7 km/h with both pedals released, no torque request slows it below that
   CREEP_SPEED = 2.0  # m/s
-  # an EV regens on a negative torque request, brake only past that
-  EV_BRAKE_ON_ACCEL = -0.45  # m/s^2
-  EV_BRAKE_OFF_ACCEL = -0.25  # m/s^2
+  # an EV regens on a negative torque request, brake only past that. Above 5 m/s the brakes slow an e-208 ~0.2 m/s^2
+  # more than a light request asks, on torque it follows within 0.05 (measured to -100 N.m). -0.7 is about -240 N.m,
+  # the stock radar asks down to -248. Below 5 m/s the brakes are accurate
+  EV_BRAKE_SPEED_BP = [5., 8.]  # m/s
+  EV_BRAKE_ON_ACCEL_V = [-0.45, -0.70]  # m/s^2
+  EV_BRAKE_OFF_ACCEL_V = [-0.25, -0.45]  # m/s^2
 
   TORQUE_MAX = 1500  # N.m, the stock radar asks up to ~1480 on steep hills
   TORQUE_MIN = -400  # N.m
